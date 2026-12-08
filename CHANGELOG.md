@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.1 - 2026-12-08
+
+- Describe hardware support as any ThinkPad or ThinkBook the service supports,
+  tested on a ThinkBook 15 G2 ITL
+- Document the fixed state directory and that widget curve changes replace
+  custom curves selected with the CLI
+- Say the service runs the fan at maximum at the emergency temperature,
+  not near a safety limit
+- Use exclusive `mktemp` temporary files and `mv -fT` for all control file
+  writes, with cleanup on failure
+- Do not write control files at panel start so service configuration defaults
+  remain in effect until an explicit user change
+- Apply minimum-level changes on Apply/OK instead of immediately on spinbox
+  edits, and follow the daemon's applied minimum level in the popup
+- Make clicking a curve preset always write the curve file even when the
+  saved widget setting already matches
+- Scale state staleness with the daemon's `poll` field, handle JSON `null`
+  safely, and keep the Unpin control visible during emergency override when a
+  pin is still present
+
 ## 0.2.0 - 2026-11-16
 
 - Add an Unpin button to the popup while a level is pinned

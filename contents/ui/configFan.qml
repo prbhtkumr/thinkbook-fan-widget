@@ -3,7 +3,6 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCM
-import org.kde.plasma.plasma5support as P5Support
 
 KCM.SimpleKCM {
     id: page
@@ -14,8 +13,6 @@ KCM.SimpleKCM {
     property string cfg_curveDefault: "auto"
     property string cfg_curvePowerSave: "power-save"
     property bool initialized: false
-    property int minWriteSeq: 0
-    property string writeError: ""
 
     readonly property var curveModel: [
         { "label": "Balanced", "value": "auto" },
@@ -28,12 +25,6 @@ KCM.SimpleKCM {
     onCfg_curveDefaultChanged: page.syncCombo(curveDefaultBox, cfg_curveDefault)
     onCfg_curvePowerSaveChanged: page.syncCombo(curvePowerSaveBox, cfg_curvePowerSave)
 
-    function writeMinLevel(level) {
-        page.minWriteSeq += 1
-        page.writeError = ""
-        minWriter.connectSource("sh -c 'tmp=/run/thinkbook-fan/.min.$$; printf \"%s\" " + level + " > \"$tmp\" && mv -f \"$tmp\" /run/thinkbook-fan/min-level' # " + page.minWriteSeq)
-    }
-
     function syncCombo(combo, value) {
         if (!combo) {
             return
@@ -43,17 +34,6 @@ KCM.SimpleKCM {
                 combo.currentIndex = i
                 return
             }
-        }
-    }
-
-    P5Support.DataSource {
-        id: minWriter
-        engine: "executable"
-        onNewData: (source, data) => {
-            if ("stderr" in data && data.stderr && data.stderr.length > 0) {
-                page.writeError = data.stderr.trim()
-            }
-            Qt.callLater(() => minWriter.disconnectSource(source))
         }
     }
 
@@ -77,29 +57,15 @@ KCM.SimpleKCM {
             from: 0
             to: 7
             stepSize: 1
-            onValueChanged: {
-                if (page.initialized) {
-                    page.writeMinLevel(value)
-                }
-            }
         }
 
         QQC2.Label {
             Layout.fillWidth: true
             Layout.preferredWidth: Kirigami.Units.gridUnit * 26
             Layout.maximumWidth: Kirigami.Units.gridUnit * 26
-            text: "Every curve and manual pin stays at or above this level. Level 0 stops the fan; the service still raises it near the safety limit."
+            text: "Every curve and manual pin stays at or above this level. Level 0 stops the fan; the service still runs it at maximum at the emergency temperature."
             font: Kirigami.Theme.smallFont
             opacity: 0.7
-            wrapMode: Text.WordWrap
-        }
-
-        QQC2.Label {
-            Layout.fillWidth: true
-            visible: page.writeError.length > 0
-            text: page.writeError
-            color: Kirigami.Theme.negativeTextColor
-            font: Kirigami.Theme.smallFont
             wrapMode: Text.WordWrap
         }
 

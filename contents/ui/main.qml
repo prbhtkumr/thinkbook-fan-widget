@@ -24,6 +24,11 @@ PlasmoidItem {
     property double pendingUntil: 0
     property string lastError: ""
     property int actionSeq: 0
+    property var actionQueue: []
+    property string activeActionSource: ""
+    property bool activeActionIsPin: false
+    property string lastStateInput: ""
+    property bool ready: false
     property int configMinLevel: {
         var value = Plasmoid.configuration.minLevel
         return (value === undefined || value === null) ? 3 : value
@@ -51,7 +56,7 @@ PlasmoidItem {
     readonly property bool graphFill: Plasmoid.configuration.graphFill === true
     readonly property string graphRawStyle: validGraphStyle(Plasmoid.configuration.graphRawStyle, "dashed")
     readonly property string graphSmoothStyle: validGraphStyle(Plasmoid.configuration.graphSmoothStyle, "solid")
-    readonly property int minFanLevel: Math.max(0, Math.min(7, configMinLevel))
+    readonly property int minFanLevel: Math.max(0, Math.min(7, appliedMinLevel >= 0 ? appliedMinLevel : configMinLevel))
     readonly property string iconSource: {
         var source = Plasmoid.configuration.iconSource
         return (source === undefined || source === null) ? "../icons/fan.svg" : source
@@ -117,8 +122,8 @@ PlasmoidItem {
 
     readonly property string stateCommand: "dd if=/run/thinkbook-fan/state bs=65536 count=1 iflag=nonblock status=none 2>/dev/null"
     readonly property string pinFile: "/run/thinkbook-fan/pin"
-    readonly property int effectiveLevel: pendingLevel >= 0 ? pendingLevel : fanLevel
-    readonly property bool pinnedNow: pendingLevel >= 0 || fanMode === "pin"
+    readonly property int effectiveLevel: (pendingLevel >= 0 && fanMode !== "emergency") ? pendingLevel : fanLevel
+    readonly property bool pinnedNow: pendingLevel >= 0 || fanMode === "pin" || pinnedLevel >= 0
     readonly property string levelLabel: fanStale ? "N/A" : (effectiveLevel >= 0 ? "L" + effectiveLevel : "L?")
     readonly property string modeLabel: {
         if (fanStale) {
@@ -196,6 +201,10 @@ PlasmoidItem {
         fanStale = true
     }
 
+    function finiteNumber(value, fallback) {
+        return (typeof value === "number" && isFinite(value)) ? value : fallback
+    }
+
     function parseState(text) {
         if (!text || text.trim().length === 0) {
             resetFanState()
@@ -210,42 +219,59 @@ PlasmoidItem {
             return
         }
 
-        var updated = (typeof state.updated === "number") ? state.updated : 0
+        if (!state || typeof state !== "object" || Array.isArray(state)) {
+            resetFanState()
+            return
+        }
+
+        var updated = finiteNumber(state.updated, 0)
+        var poll = finiteNumber(state.poll, 2)
+        if (poll <= 0) {
+            poll = 2
+        }
+        var staleAfter = Math.max(15, poll * 3)
         var now = Math.floor(Date.now() / 1000)
-        if (updated <= 0 || Math.abs(now - updated) > 15) {
+        if (updated <= 0 || Math.abs(now - updated) > staleAfter) {
             resetFanState()
             return
         }
 
         fanStale = false
-        fanLevel = (typeof state.level === "number") ? state.level : -1
+        fanLevel = finiteNumber(state.level, -1)
         fanMode = validMode(state.mode)
         fanCurve = (typeof state.curve === "string") ? state.curve : ""
         fanState = (typeof state.state === "string") ? state.state : (fanMode === "power-save" ? "power-save" : (state.ac === true ? "ac" : "default"))
-        fanTemp = (typeof state.temp === "number") ? state.temp : -1
-        commandedLevel = (typeof state.commanded === "number") ? state.commanded : -1
-        appliedMinLevel = (typeof state.min === "number") ? state.min : -1
-        watchdogSeconds = (typeof state.watchdog === "number") ? state.watchdog : -1
-        pinnedLevel = (typeof state.pin === "number") ? state.pin : -1
+        fanTemp = finiteNumber(state.temp, -1)
+        commandedLevel = finiteNumber(state.commanded, -1)
+        appliedMinLevel = finiteNumber(state.min, -1)
+        watchdogSeconds = finiteNumber(state.watchdog, -1)
+        pinnedLevel = finiteNumber(state.pin, -1)
 
-        if (pendingLevel >= 0 && fanMode === "pin" && pinnedLevel === pendingLevel) {
+        if (typeof state.input === "string" && state.input.length > 0) {
+            if (lastStateInput.length > 0 && state.input !== lastStateInput) {
+                resetHistory()
+            }
+            lastStateInput = state.input
+        }
+
+        if (pendingLevel >= 0 && pinnedLevel === pendingLevel) {
             pendingLevel = -1
             pendingUntil = 0
         } else if (pendingLevel >= 0 && Date.now() > pendingUntil) {
             pendingLevel = -1
         }
 
-        if (typeof state.temp === "number") {
+        if (fanMode !== "off" && fanTemp >= 0) {
             var stamp = updated
             if (stamp !== lastHistoryUpdated) {
                 lastHistoryUpdated = stamp
-                var controlTemp = (typeof state.control === "number") ? state.control : state.temp
+                var controlTemp = finiteNumber(state.control, fanTemp)
                 var history = tempHistory.slice()
                 var cutoff = stamp - graphDuration
                 while (history.length > 0 && history[0].t < cutoff) {
                     history.shift()
                 }
-                history.push({ "t": stamp, "raw": state.temp, "control": controlTemp })
+                history.push({ "t": stamp, "raw": fanTemp, "control": controlTemp })
                 while (history.length > historyLimit) {
                     history.shift()
                 }
@@ -257,9 +283,38 @@ PlasmoidItem {
         }
     }
 
-    function runCommand(command) {
+    function runCommand(command, isPin) {
         actionSeq += 1
-        actionSource.connectSource(command + " # " + actionSeq)
+        var source = command + " # " + actionSeq
+        actionQueue.push({ "source": source, "isPin": isPin === true })
+        drainActionQueue()
+    }
+
+    function drainActionQueue() {
+        if (activeActionSource.length > 0 || actionQueue.length === 0) {
+            return
+        }
+        var next = actionQueue.shift()
+        activeActionSource = next.source
+        activeActionIsPin = next.isPin
+        actionSource.connectSource(next.source)
+    }
+
+    function shellQuote(value) {
+        return "'" + String(value).replace(/'/g, "'\\''") + "'"
+    }
+
+    function writeControlFile(name, content, isPin) {
+        var dest = "/run/thinkbook-fan/" + name
+        var template = "/run/thinkbook-fan/." + name + ".XXXXXX"
+        runCommand(
+            "sh -c 'tmp=$(mktemp \"$1\") || exit 1; " +
+            "trap \"rm -f \\\"$tmp\\\"\" EXIT; " +
+            "chmod 664 \"$tmp\" 2>/dev/null || true; " +
+            "printf \"%s\" \"$2\" > \"$tmp\" && mv -fT \"$tmp\" \"$3\"' _ " +
+            shellQuote(template) + " " + shellQuote(content) + " " + shellQuote(dest),
+            isPin === true
+        )
     }
 
     function setLevel(level) {
@@ -267,19 +322,19 @@ PlasmoidItem {
         pendingLevel = level
         pendingUntil = Date.now() + 7000
         lastError = ""
-        runCommand("sh -c 'tmp=/run/thinkbook-fan/.pin.$$; printf \"%s\" " + level + " > \"$tmp\" && mv -f \"$tmp\" " + pinFile + "'")
+        writeControlFile("pin", String(level), true)
     }
 
     function clearPin() {
         pendingLevel = -1
         pendingUntil = 0
         lastError = ""
-        runCommand("rm -f " + pinFile)
+        runCommand("rm -f " + pinFile, true)
     }
 
     function scrollLevel(delta) {
         var base = pendingLevel
-        if (base < 0) {
+        if (base < 0 && fanMode !== "emergency") {
             base = pinnedLevel
         }
         if (base < 0) {
@@ -291,10 +346,10 @@ PlasmoidItem {
         setLevel(base + delta)
     }
 
-    function writeMinLevel(onlyIfMissing) {
-        var guard = onlyIfMissing ? "if [ ! -e /run/thinkbook-fan/min-level ]; then " : ""
-        var end = onlyIfMissing ? "; fi" : ""
-        runCommand("sh -c '" + guard + "tmp=/run/thinkbook-fan/.min.$$; printf \"%s\" " + minFanLevel + " > \"$tmp\" && mv -f \"$tmp\" /run/thinkbook-fan/min-level" + end + "'")
+    function writeMinLevel() {
+        var level = Math.max(0, Math.min(7, configMinLevel))
+        lastError = ""
+        writeControlFile("min-level", String(level))
     }
 
     function validInput(name) {
@@ -304,11 +359,10 @@ PlasmoidItem {
         return "max-all"
     }
 
-    function writeTemperatureInput(onlyIfMissing) {
+    function writeTemperatureInput() {
         var mode = validInput(configTemperatureInput)
-        var guard = onlyIfMissing ? "if [ ! -e /run/thinkbook-fan/input ]; then " : ""
-        var end = onlyIfMissing ? "; fi" : ""
-        runCommand("sh -c '" + guard + "tmp=/run/thinkbook-fan/.input.$$; printf \"%s\" " + mode + " > \"$tmp\" && mv -f \"$tmp\" /run/thinkbook-fan/input" + end + "'")
+        lastError = ""
+        writeControlFile("input", mode)
     }
 
     function resetHistory() {
@@ -363,38 +417,49 @@ PlasmoidItem {
         ]
     }
 
-    function writeCurveConfig(onlyIfMissing) {
+    function writeCurveConfig() {
         var ac = validCurve(configCurveAc)
         var def = validCurve(configCurveDefault)
         var ps = validCurve(configCurvePowerSave)
-        var guard = onlyIfMissing ? "if [ ! -e /run/thinkbook-fan/curves ]; then " : ""
-        var end = onlyIfMissing ? "; fi" : ""
-        runCommand("sh -c '" + guard + "tmp=/run/thinkbook-fan/.curves.$$; printf \"ac=%s\\ndefault=%s\\npower-save=%s\\n\" \"" + ac + "\" \"" + def + "\" \"" + ps + "\" > \"$tmp\" && mv -f \"$tmp\" /run/thinkbook-fan/curves" + end + "'")
+        lastError = ""
+        writeControlFile("curves", "ac=" + ac + "\ndefault=" + def + "\npower-save=" + ps + "\n")
     }
 
     function setCurve(curve) {
+        if (fanStale) {
+            return
+        }
+        var changed = false
         if (fanState === "ac") {
+            changed = (Plasmoid.configuration.curveAc !== curve)
             Plasmoid.configuration.curveAc = curve
         } else if (fanState === "power-save") {
+            changed = (Plasmoid.configuration.curvePowerSave !== curve)
             Plasmoid.configuration.curvePowerSave = curve
         } else {
+            changed = (Plasmoid.configuration.curveDefault !== curve)
             Plasmoid.configuration.curveDefault = curve
+        }
+        if (!changed) {
+            writeCurveConfig()
         }
         clearPin()
     }
 
     Component.onCompleted: {
-        Qt.callLater(() => root.writeMinLevel(true))
-        Qt.callLater(() => root.writeCurveConfig(true))
-        Qt.callLater(() => root.writeTemperatureInput(true))
+        Qt.callLater(() => {
+            root.ready = true
+        })
     }
-    onConfigMinLevelChanged: writeMinLevel()
-    onConfigCurveAcChanged: writeCurveConfig()
-    onConfigCurveDefaultChanged: writeCurveConfig()
-    onConfigCurvePowerSaveChanged: writeCurveConfig()
+    onConfigMinLevelChanged: if (ready) writeMinLevel()
+    onConfigCurveAcChanged: if (ready) writeCurveConfig()
+    onConfigCurveDefaultChanged: if (ready) writeCurveConfig()
+    onConfigCurvePowerSaveChanged: if (ready) writeCurveConfig()
     onConfigTemperatureInputChanged: {
-        writeTemperatureInput()
-        resetHistory()
+        if (ready) {
+            writeTemperatureInput()
+            resetHistory()
+        }
     }
     onGraphDurationChanged: {
         var cutoff = lastHistoryUpdated - graphDuration
@@ -415,6 +480,12 @@ PlasmoidItem {
     onGraphFillChanged: refreshGraph()
     onGraphRawStyleChanged: refreshGraph()
     onGraphSmoothStyleChanged: refreshGraph()
+    onGraphRawColorChanged: refreshGraph()
+    onGraphSmoothColorChanged: refreshGraph()
+    onGraphFillColorChanged: refreshGraph()
+    onGraphPeakColorChanged: refreshGraph()
+    onGraphGuideColorChanged: refreshGraph()
+    onUseFahrenheitChanged: refreshGraph()
 
     P5Support.DataSource {
         id: stateSource
@@ -438,12 +509,28 @@ PlasmoidItem {
         engine: "executable"
 
         onNewData: (source, data) => {
+            var isPin = (source === root.activeActionSource) && root.activeActionIsPin
             if ("stderr" in data && data.stderr && data.stderr.length > 0) {
                 root.lastError = data.stderr.trim()
-                root.pendingLevel = -1
-                root.pendingUntil = 0
+                if (isPin) {
+                    root.pendingLevel = -1
+                    root.pendingUntil = 0
+                }
+            } else if ("exit code" in data && data["exit code"] !== 0) {
+                root.lastError = "Failed to update fan control file"
+                if (isPin) {
+                    root.pendingLevel = -1
+                    root.pendingUntil = 0
+                }
             }
-            Qt.callLater(() => actionSource.disconnectSource(source))
+            Qt.callLater(() => {
+                actionSource.disconnectSource(source)
+                if (root.activeActionSource === source) {
+                    root.activeActionSource = ""
+                    root.activeActionIsPin = false
+                    root.drainActionQueue()
+                }
+            })
         }
     }
 
@@ -539,6 +626,20 @@ PlasmoidItem {
 
                 onShownLevelChanged: if (gaugeCanvas) gaugeCanvas.requestPaint()
                 onShownTempChanged: if (gaugeCanvas) gaugeCanvas.requestPaint()
+
+                Connections {
+                    target: root
+                    function onFanStaleChanged() { gaugeCanvas.requestPaint() }
+                    function onEffectiveLevelChanged() { gaugeCanvas.requestPaint() }
+                    function onFanCurveChanged() { gaugeCanvas.requestPaint() }
+                    function onGaugeShapeChanged() { gaugeCanvas.requestPaint() }
+                    function onShowGaugeLevelChanged() { gaugeCanvas.requestPaint() }
+                    function onShowGaugeTempChanged() { gaugeCanvas.requestPaint() }
+                    function onMinFanLevelChanged() { gaugeCanvas.requestPaint() }
+                    function onGaugeLevelColorChanged() { gaugeCanvas.requestPaint() }
+                    function onGaugeTempLowColorChanged() { gaugeCanvas.requestPaint() }
+                    function onGaugeTempHighColorChanged() { gaugeCanvas.requestPaint() }
+                }
 
                 Canvas {
                     id: gaugeCanvas

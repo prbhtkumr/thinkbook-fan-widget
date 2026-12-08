@@ -3,8 +3,9 @@
 [![qml](https://github.com/prbhtkumr/thinkbook-fan-widget/actions/workflows/qml.yml/badge.svg)](https://github.com/prbhtkumr/thinkbook-fan-widget/actions/workflows/qml.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Plasma 6 panel widget for the standalone `thinkbook-fan` service on a Lenovo
-ThinkBook 15 G2 ITL.
+Plasma 6 panel widget for the standalone `thinkbook-fan` service on Lenovo
+ThinkPad and ThinkBook laptops that use the `thinkpad_acpi` fan interface.
+Tested on a ThinkBook 15 G2 ITL.
 
 ![Settings](docs/settings.png)
 
@@ -13,11 +14,11 @@ The widget shows the current fan level as a dual ring gauge and shows whether th
 ## Requirements
 
 - Plasma 6
-- Lenovo ThinkBook 15 G2 ITL
-- `thinkpad_acpi` with `fan_control=1`
-- Python 3.11 or newer for the service
+- The [thinkbook-fan](https://github.com/prbhtkumr/thinkbook-fan) service,
+  installed and running
 
-The fan controls are specific to this laptop. Other models may expose different EC registers.
+Hardware support is decided by the service. See its
+[compatibility notes](https://github.com/prbhtkumr/thinkbook-fan/blob/main/docs/COMPATIBILITY.md).
 
 ## Install
 
@@ -48,7 +49,7 @@ Open the panel context menu, choose Add Widgets, and search for ThinkBook Fan.
 
 When a level is pinned, the curve buttons lose their highlight and an Unpin button appears below them. The pinned level is the only active control until you unpin or pick a curve.
 
-The popup status card shows level, mode, and temperature. The tooltip adds the commanded level, applied minimum, and watchdog when the service provides them. If the service has not written the status file for 15 seconds, the widget shows `STALE` and `N/A` instead of old values.
+The popup status card shows level, mode, and temperature. The tooltip adds the commanded level, applied minimum, and watchdog when the service provides them. If the service has not written the status file for at least 15 seconds (or three times the daemon's poll interval), the widget shows `STALE` and `N/A` instead of old values.
 
 The compact title can show the icon, level gauge, level text, status, and temperature. The gauge is on by default and the level text is off, so the title starts with just the graphic level indicator. Enable Level text in Appearance to show `L3` as well. The gauge shows the level inside the center and fills the inner ring with the same curve color. It fills the available compact height with no widget padding, so a thicker panel gives a larger gauge and a thinner panel scales it down. The center number and the filled level lines are neutral on Balanced, amber on Aggressive, and green on Power save. The outer ring runs from blue at 30 C to red at 100 C. The gauge shape can be a full circle, which starts at the bottom and runs clockwise, or an arc with an open bottom. The level lines, number, and temperature line can each be turned off. When one is off, the remaining parts get thicker, and the number gets larger and bold when the level line is off. The tooltip shows the selected temperature in the selected unit.
 
@@ -80,7 +81,7 @@ The Graph page shows the configured history window. The default is 60 seconds. T
 
 Right click the widget and choose Configure. The settings are grouped into pages:
 
-- Fan: minimum fan level, 0 to 7, temperature input, and the curve preset for AC power, Default, and Power save. The minimum level clamps manual pins and every curve. Level 0 stops the fan; the service still raises it near the safety limit.
+- Fan: minimum fan level, 0 to 7, temperature input, and the curve preset for AC power, Default, and Power save. The minimum level clamps manual pins and every curve. Level 0 stops the fan; the service still runs it at maximum at the emergency temperature.
 - Appearance: temperature unit, gauge visibility, shape, parts, and colors, Show and Bold options for the title text, and the icon visibility and source.
 - Graph: history duration, Show and line style for the raw and smoothed lines, overlays, and color pickers for the lines, fill, peak, and guides.
 
@@ -93,7 +94,7 @@ The temperature input selects what the curve and graph use:
 
 The temperature unit defaults to the system locale. A changed unit is saved.
 
-The widget writes the minimum level to `/run/thinkbook-fan/min-level`, the curve selection to `/run/thinkbook-fan/curves`, and the input selection to `/run/thinkbook-fan/input`. Each write goes to a temporary file and is renamed into place. At panel start, the widget only creates files that are missing, so it does not overwrite values set from the CLI or by the service configuration. The service reads them within 2 seconds. If a minimum-level write fails, the Fan settings page shows the error.
+The widget writes the minimum level to `/run/thinkbook-fan/min-level`, the curve selection to `/run/thinkbook-fan/curves`, and the input selection to `/run/thinkbook-fan/input` when you apply a change. Each write uses an exclusive temporary file and atomic rename. At panel start, the widget does not write control files, so values set from the CLI or by the service configuration remain in effect until you change them. The service reads changes within one poll interval. If a write fails, the widget shows the error in the popup.
 
 ## How it works
 
@@ -113,7 +114,9 @@ The service uses the selected temperature input, takes the median of the last th
 
 The widget keeps samples for the configured graph duration. The default is 60 seconds.
 
-The service creates `/run/thinkbook-fan` as group writable. Set `paths.state_group` in the service configuration if your desktop user is not in the `users` group.
+The service creates `/run/thinkbook-fan` as group writable. Set `paths.state_group` in the service configuration if your desktop user is not in the `users` group. The widget always uses `/run/thinkbook-fan`, so keep the service's default `paths.state_dir`.
+
+The widget's curve settings support the three presets. Changing a curve in the widget writes all three power states from the widget's settings, so it replaces any custom curve selected with the CLI.
 
 ## Notes
 
