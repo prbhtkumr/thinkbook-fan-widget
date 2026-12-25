@@ -6,6 +6,7 @@ import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.components as PlasmaComponents3
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import "logic.js" as Logic
 
 PlasmoidItem {
     id: root
@@ -18,15 +19,21 @@ PlasmoidItem {
     property bool fanStale: false
     property int commandedLevel: -1
     property int appliedMinLevel: -1
+    property int maxFanLevel: 7
     property int watchdogSeconds: -1
     property int pinnedLevel: -1
     property int pendingLevel: -1
     property double pendingUntil: 0
+    property var activeCurves: null
+    property bool sensorOk: true
+    property bool writeOk: true
+    property bool watchdogOk: true
+    property string healthWarning: ""
     property string lastError: ""
     property int actionSeq: 0
     property var actionQueue: []
     property string activeActionSource: ""
-    property bool activeActionIsPin: false
+    property var activeActionMeta: null
     property string lastStateInput: ""
     property bool ready: false
     property int configMinLevel: {
@@ -56,7 +63,7 @@ PlasmoidItem {
     readonly property bool graphFill: Plasmoid.configuration.graphFill === true
     readonly property string graphRawStyle: validGraphStyle(Plasmoid.configuration.graphRawStyle, "dashed")
     readonly property string graphSmoothStyle: validGraphStyle(Plasmoid.configuration.graphSmoothStyle, "solid")
-    readonly property int minFanLevel: Math.max(0, Math.min(7, appliedMinLevel >= 0 ? appliedMinLevel : configMinLevel))
+    readonly property int minFanLevel: Math.max(0, Math.min(maxFanLevel, appliedMinLevel >= 0 ? appliedMinLevel : configMinLevel))
     readonly property string iconSource: {
         var source = Plasmoid.configuration.iconSource
         return (source === undefined || source === null) ? "../icons/fan.svg" : source
@@ -114,7 +121,7 @@ PlasmoidItem {
     }
     readonly property var levelModel: {
         var levels = []
-        for (var i = minFanLevel; i <= 7; i++) {
+        for (var i = minFanLevel; i <= maxFanLevel; i++) {
             levels.push(i)
         }
         return levels
@@ -125,42 +132,8 @@ PlasmoidItem {
     readonly property int effectiveLevel: (pendingLevel >= 0 && fanMode !== "emergency") ? pendingLevel : fanLevel
     readonly property bool pinnedNow: pendingLevel >= 0 || fanMode === "pin" || pinnedLevel >= 0
     readonly property string levelLabel: fanStale ? "N/A" : (effectiveLevel >= 0 ? "L" + effectiveLevel : "L?")
-    readonly property string modeLabel: {
-        if (fanStale) {
-            return "STALE"
-        }
-        if (fanMode === "emergency") {
-            return "MAX"
-        }
-        if (pinnedNow) {
-            return "PIN"
-        }
-        if (fanMode === "ac") {
-            return "AC"
-        }
-        if (fanMode === "default" || fanMode === "battery") {
-            return "BAT"
-        }
-        if (fanMode === "power-save") {
-            return "PWR"
-        }
-        if (fanMode === "off") {
-            return "OFF"
-        }
-        return fanMode.toUpperCase()
-    }
-    readonly property string curveLabel: {
-        if (fanCurve === "auto") {
-            return "Balanced"
-        }
-        if (fanCurve === "power-save") {
-            return "Power Save"
-        }
-        if (fanCurve === "aggressive") {
-            return "Aggressive"
-        }
-        return ""
-    }
+    readonly property string modeLabel: Logic.modeDisplayLabel(fanStale, fanMode, pinnedNow, writeOk)
+    readonly property string curveLabel: Logic.curveDisplayLabel(fanCurve)
     readonly property bool useFahrenheit: {
         var unit = Plasmoid.configuration.temperatureUnit
         if (unit === "fahrenheit") {
@@ -179,13 +152,6 @@ PlasmoidItem {
     }
     readonly property string tempLabel: fanTemp < 0 ? "N/A" : tempUnitLabel(fanTemp)
 
-    function validMode(value) {
-        if (value === "pin" || value === "ac" || value === "default" || value === "battery" || value === "power-save" || value === "emergency" || value === "off") {
-            return value
-        }
-        return "off"
-    }
-
     function resetFanState() {
         fanLevel = -1
         fanMode = "off"
@@ -194,64 +160,48 @@ PlasmoidItem {
         fanTemp = -1
         commandedLevel = -1
         appliedMinLevel = -1
+        maxFanLevel = 7
         watchdogSeconds = -1
         pinnedLevel = -1
         pendingLevel = -1
         pendingUntil = 0
+        activeCurves = null
+        sensorOk = true
+        writeOk = true
+        watchdogOk = true
+        healthWarning = ""
         fanStale = true
     }
 
-    function finiteNumber(value, fallback) {
-        return (typeof value === "number" && isFinite(value)) ? value : fallback
-    }
-
     function parseState(text) {
-        if (!text || text.trim().length === 0) {
-            resetFanState()
-            return
-        }
-
-        var state
-        try {
-            state = JSON.parse(text)
-        } catch (error) {
-            resetFanState()
-            return
-        }
-
-        if (!state || typeof state !== "object" || Array.isArray(state)) {
-            resetFanState()
-            return
-        }
-
-        var updated = finiteNumber(state.updated, 0)
-        var poll = finiteNumber(state.poll, 2)
-        if (poll <= 0) {
-            poll = 2
-        }
-        var staleAfter = Math.max(15, poll * 3)
-        var now = Math.floor(Date.now() / 1000)
-        if (updated <= 0 || Math.abs(now - updated) > staleAfter) {
+        var snap = Logic.parseStateSnapshot(text)
+        if (snap.stale) {
             resetFanState()
             return
         }
 
         fanStale = false
-        fanLevel = finiteNumber(state.level, -1)
-        fanMode = validMode(state.mode)
-        fanCurve = (typeof state.curve === "string") ? state.curve : ""
-        fanState = (typeof state.state === "string") ? state.state : (fanMode === "power-save" ? "power-save" : (state.ac === true ? "ac" : "default"))
-        fanTemp = finiteNumber(state.temp, -1)
-        commandedLevel = finiteNumber(state.commanded, -1)
-        appliedMinLevel = finiteNumber(state.min, -1)
-        watchdogSeconds = finiteNumber(state.watchdog, -1)
-        pinnedLevel = finiteNumber(state.pin, -1)
+        fanLevel = snap.level
+        fanMode = snap.mode
+        fanCurve = snap.curve
+        fanState = snap.state
+        fanTemp = snap.temp
+        commandedLevel = snap.commanded
+        appliedMinLevel = snap.appliedMin
+        maxFanLevel = snap.maxLevel
+        watchdogSeconds = snap.watchdog
+        pinnedLevel = snap.pin
+        activeCurves = snap.curves
+        sensorOk = snap.sensorOk
+        writeOk = snap.writeOk
+        watchdogOk = snap.watchdogOk
+        healthWarning = snap.healthWarning
 
-        if (typeof state.input === "string" && state.input.length > 0) {
-            if (lastStateInput.length > 0 && state.input !== lastStateInput) {
+        if (snap.input.length > 0) {
+            if (lastStateInput.length > 0 && snap.input !== lastStateInput) {
                 resetHistory()
             }
-            lastStateInput = state.input
+            lastStateInput = snap.input
         }
 
         if (pendingLevel >= 0 && pinnedLevel === pendingLevel) {
@@ -262,16 +212,15 @@ PlasmoidItem {
         }
 
         if (fanMode !== "off" && fanTemp >= 0) {
-            var stamp = updated
+            var stamp = snap.updated
             if (stamp !== lastHistoryUpdated) {
                 lastHistoryUpdated = stamp
-                var controlTemp = finiteNumber(state.control, fanTemp)
                 var history = tempHistory.slice()
                 var cutoff = stamp - graphDuration
                 while (history.length > 0 && history[0].t < cutoff) {
                     history.shift()
                 }
-                history.push({ "t": stamp, "raw": fanTemp, "control": controlTemp })
+                history.push({ "t": stamp, "raw": fanTemp, "control": snap.control })
                 while (history.length > historyLimit) {
                     history.shift()
                 }
@@ -283,10 +232,10 @@ PlasmoidItem {
         }
     }
 
-    function runCommand(command, isPin) {
+    function runCommand(command, meta) {
         actionSeq += 1
         var source = command + " # " + actionSeq
-        actionQueue.push({ "source": source, "isPin": isPin === true })
+        actionQueue.push({ "source": source, "meta": meta || {} })
         drainActionQueue()
     }
 
@@ -296,40 +245,27 @@ PlasmoidItem {
         }
         var next = actionQueue.shift()
         activeActionSource = next.source
-        activeActionIsPin = next.isPin
+        activeActionMeta = next.meta
         actionSource.connectSource(next.source)
     }
 
-    function shellQuote(value) {
-        return "'" + String(value).replace(/'/g, "'\\''") + "'"
+    function writeControlFile(name, content, meta) {
+        runCommand(Logic.buildAtomicWriteCommand(name, content), meta)
     }
 
-    function writeControlFile(name, content, isPin) {
-        var dest = "/run/thinkbook-fan/" + name
-        var template = "/run/thinkbook-fan/." + name + ".XXXXXX"
-        runCommand(
-            "sh -c 'tmp=$(mktemp \"$1\") || exit 1; " +
-            "trap \"rm -f \\\"$tmp\\\"\" EXIT; " +
-            "chmod 664 \"$tmp\" 2>/dev/null || true; " +
-            "printf \"%s\" \"$2\" > \"$tmp\" && mv -fT \"$tmp\" \"$3\"' _ " +
-            shellQuote(template) + " " + shellQuote(content) + " " + shellQuote(dest),
-            isPin === true
-        )
-    }
-
-    function setLevel(level) {
-        level = Math.max(root.minFanLevel, Math.min(7, level))
+    function setLevel(level, closeOnSuccess) {
+        level = Math.max(root.minFanLevel, Math.min(root.maxFanLevel, level))
         pendingLevel = level
         pendingUntil = Date.now() + 7000
         lastError = ""
-        writeControlFile("pin", String(level), true)
+        writeControlFile("pin", String(level), { "isPin": true, "closeOnSuccess": closeOnSuccess === true })
     }
 
-    function clearPin() {
+    function clearPin(closeOnSuccess) {
         pendingLevel = -1
         pendingUntil = 0
         lastError = ""
-        runCommand("rm -f " + pinFile, true)
+        runCommand("rm -f " + pinFile, { "isPin": true, "closeOnSuccess": closeOnSuccess === true })
     }
 
     function scrollLevel(delta) {
@@ -343,26 +279,19 @@ PlasmoidItem {
         if (base < 0) {
             base = minFanLevel
         }
-        setLevel(base + delta)
+        setLevel(base + delta, false)
     }
 
     function writeMinLevel() {
-        var level = Math.max(0, Math.min(7, configMinLevel))
+        var level = Math.max(0, Math.min(root.maxFanLevel, configMinLevel))
         lastError = ""
-        writeControlFile("min-level", String(level))
-    }
-
-    function validInput(name) {
-        if (name === "max-core" || name === "avg-core" || name === "package") {
-            return name
-        }
-        return "max-all"
+        writeControlFile("min-level", String(level), {})
     }
 
     function writeTemperatureInput() {
-        var mode = validInput(configTemperatureInput)
+        var mode = Logic.validInput(configTemperatureInput)
         lastError = ""
-        writeControlFile("input", mode)
+        writeControlFile("input", mode, {})
     }
 
     function resetHistory() {
@@ -417,33 +346,38 @@ PlasmoidItem {
         ]
     }
 
-    function writeCurveConfig() {
-        var ac = validCurve(configCurveAc)
-        var def = validCurve(configCurveDefault)
-        var ps = validCurve(configCurvePowerSave)
+    function writeCurveConfig(targetState, newCurve, meta) {
+        var fallback = {
+            "ac": configCurveAc,
+            "default": configCurveDefault,
+            "power-save": configCurvePowerSave
+        }
         lastError = ""
-        writeControlFile("curves", "ac=" + ac + "\ndefault=" + def + "\npower-save=" + ps + "\n")
+        runCommand(
+            Logic.buildCurveUpdateCommand(targetState, newCurve, fallback, activeCurves),
+            meta || {}
+        )
     }
 
-    function setCurve(curve) {
+    function setCurve(curve, closeOnSuccess) {
         if (fanStale) {
             return
         }
-        var changed = false
-        if (fanState === "ac") {
-            changed = (Plasmoid.configuration.curveAc !== curve)
+        var targetState = (fanState === "ac" || fanState === "power-save") ? fanState : "default"
+        var prevReady = ready
+        ready = false
+        if (targetState === "ac") {
             Plasmoid.configuration.curveAc = curve
-        } else if (fanState === "power-save") {
-            changed = (Plasmoid.configuration.curvePowerSave !== curve)
+        } else if (targetState === "power-save") {
             Plasmoid.configuration.curvePowerSave = curve
         } else {
-            changed = (Plasmoid.configuration.curveDefault !== curve)
             Plasmoid.configuration.curveDefault = curve
         }
-        if (!changed) {
-            writeCurveConfig()
-        }
-        clearPin()
+        ready = prevReady
+        writeCurveConfig(targetState, curve, {
+            "clearPinOnSuccess": true,
+            "closeOnSuccess": closeOnSuccess === true
+        })
     }
 
     Component.onCompleted: {
@@ -452,9 +386,9 @@ PlasmoidItem {
         })
     }
     onConfigMinLevelChanged: if (ready) writeMinLevel()
-    onConfigCurveAcChanged: if (ready) writeCurveConfig()
-    onConfigCurveDefaultChanged: if (ready) writeCurveConfig()
-    onConfigCurvePowerSaveChanged: if (ready) writeCurveConfig()
+    onConfigCurveAcChanged: if (ready) writeCurveConfig("ac", configCurveAc)
+    onConfigCurveDefaultChanged: if (ready) writeCurveConfig("default", configCurveDefault)
+    onConfigCurvePowerSaveChanged: if (ready) writeCurveConfig("power-save", configCurvePowerSave)
     onConfigTemperatureInputChanged: {
         if (ready) {
             writeTemperatureInput()
@@ -509,25 +443,32 @@ PlasmoidItem {
         engine: "executable"
 
         onNewData: (source, data) => {
-            var isPin = (source === root.activeActionSource) && root.activeActionIsPin
+            var meta = (source === root.activeActionSource && root.activeActionMeta) ? root.activeActionMeta : {}
+            var failed = false
             if ("stderr" in data && data.stderr && data.stderr.length > 0) {
                 root.lastError = data.stderr.trim()
-                if (isPin) {
+                failed = true
+            } else if ("exit code" in data && data["exit code"] !== 0) {
+                root.lastError = "Failed to update fan control file"
+                failed = true
+            }
+            if (failed) {
+                if (meta.isPin) {
                     root.pendingLevel = -1
                     root.pendingUntil = 0
                 }
-            } else if ("exit code" in data && data["exit code"] !== 0) {
-                root.lastError = "Failed to update fan control file"
-                if (isPin) {
-                    root.pendingLevel = -1
-                    root.pendingUntil = 0
+            } else {
+                if (meta.clearPinOnSuccess) {
+                    root.clearPin(meta.closeOnSuccess)
+                } else if (meta.closeOnSuccess) {
+                    root.expanded = false
                 }
             }
             Qt.callLater(() => {
                 actionSource.disconnectSource(source)
                 if (root.activeActionSource === source) {
                     root.activeActionSource = ""
-                    root.activeActionIsPin = false
+                    root.activeActionMeta = null
                     root.drainActionQueue()
                 }
             })
@@ -535,12 +476,15 @@ PlasmoidItem {
     }
 
     Plasmoid.icon: "cpu"
-    Plasmoid.status: fanTemp >= 90 ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
+    Plasmoid.status: (fanMode === "emergency" || !writeOk || !sensorOk || !watchdogOk || fanTemp >= 90) ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus
 
     toolTipMainText: "ThinkBook fan"
     toolTipSubText: {
         if (fanStale) {
             return "No recent state from the fan service"
+        }
+        if (healthWarning.length > 0) {
+            return healthWarning
         }
         if (effectiveLevel < 0) {
             return "No state from the fan service"
@@ -636,6 +580,7 @@ PlasmoidItem {
                     function onShowGaugeLevelChanged() { gaugeCanvas.requestPaint() }
                     function onShowGaugeTempChanged() { gaugeCanvas.requestPaint() }
                     function onMinFanLevelChanged() { gaugeCanvas.requestPaint() }
+                    function onMaxFanLevelChanged() { gaugeCanvas.requestPaint() }
                     function onGaugeLevelColorChanged() { gaugeCanvas.requestPaint() }
                     function onGaugeTempLowColorChanged() { gaugeCanvas.requestPaint() }
                     function onGaugeTempHighColorChanged() { gaugeCanvas.requestPaint() }
@@ -708,7 +653,7 @@ PlasmoidItem {
                         }
 
                         if (drawLevel) {
-                            var levelCount = 7 - root.minFanLevel + 1;
+                            var levelCount = Math.max(1, root.maxFanLevel - root.minFanLevel + 1);
                             var segSweep = sweep / levelCount;
                             var gapAngle = Math.PI / 10;
                             var filled = hasLevel ? Math.max(0, Math.min(levelCount, levelGauge.shownLevel - root.minFanLevel + 1)) : 0;
@@ -978,8 +923,7 @@ PlasmoidItem {
                     }
 
                     onClicked: {
-                        root.setCurve("power-save")
-                        root.expanded = false
+                        root.setCurve("power-save", true)
                     }
                 }
 
@@ -1002,8 +946,7 @@ PlasmoidItem {
                     }
 
                     onClicked: {
-                        root.setCurve("auto")
-                        root.expanded = false
+                        root.setCurve("auto", true)
                     }
                 }
 
@@ -1026,8 +969,7 @@ PlasmoidItem {
                     }
 
                     onClicked: {
-                        root.setCurve("aggressive")
-                        root.expanded = false
+                        root.setCurve("aggressive", true)
                     }
                 }
             }
@@ -1037,8 +979,7 @@ PlasmoidItem {
                 visible: root.pinnedNow
                 text: "Unpin"
                 onClicked: {
-                    root.clearPin()
-                    root.expanded = false
+                    root.clearPin(true)
                 }
             }
 
@@ -1077,11 +1018,19 @@ PlasmoidItem {
                         }
 
                         onClicked: {
-                            root.setLevel(modelData)
-                            root.expanded = false
+                            root.setLevel(modelData, true)
                         }
                     }
                 }
+            }
+
+            PlasmaComponents3.Label {
+                Layout.fillWidth: true
+                visible: root.healthWarning.length > 0
+                text: root.healthWarning
+                wrapMode: Text.WordWrap
+                color: Kirigami.Theme.neutralTextColor
+                font: Kirigami.Theme.smallFont
             }
 
             PlasmaComponents3.Label {
@@ -1420,10 +1369,23 @@ PlasmoidItem {
                 }
             }
 
-            QQC2.PageIndicator {
-                count: pager.pageCount
-                currentIndex: pager.currentIndex
+            RowLayout {
                 Layout.alignment: Qt.AlignVCenter | Qt.AlignHCenter
+                spacing: Kirigami.Units.smallSpacing
+
+                PlasmaComponents3.ToolButton {
+                    text: "Control"
+                    checkable: true
+                    checked: pager.currentIndex === 0
+                    onClicked: pager.goTo(0)
+                }
+
+                PlasmaComponents3.ToolButton {
+                    text: "Graph"
+                    checkable: true
+                    checked: pager.currentIndex === 1
+                    onClicked: pager.goTo(1)
+                }
             }
         }
     }

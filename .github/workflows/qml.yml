@@ -51,7 +51,10 @@ jobs:
           for key in ("Id", "Name", "Version", "Category"):
               assert kmeta.get(key), f"missing KPlugin.{key}"
           assert Path("contents/ui/main.qml").is_file()
+          assert Path("contents/ui/logic.js").is_file()
           assert Path("contents/config/main.xml").is_file()
           assert Path("contents/config/config.qml").is_file()
           print("metadata and layout ok")
           EOF
+      - name: Test widget logic
+        run: node tests/test_logic.mjs

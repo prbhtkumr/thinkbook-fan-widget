@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 - 2026-12-25
+
+- Extract state decoding, health summaries, curve merging, and atomic writers
+  into `contents/ui/logic.js` with Node.js unit tests in CI
+- Share `.curves.lock` via descriptor-based `O_NOFOLLOW` + `fchmod` + `flock`
+  for curve updates, preserving custom CLI curves on untouched power states
+  (including against 0.2.1 daemons)
+- Display degraded daemon health (`ERR` / `AUTO`, popup warning banner, tooltip,
+  and active panel status on write, sensor, or watchdog failures)
+- Respect daemon-published `max` level, keep the popup open on write errors,
+  clear pins only after curve writes succeed, and replace page dots with
+  Control / Graph tabs
+
 ## 0.2.1 - 2026-12-08
 
 - Describe hardware support as any ThinkPad or ThinkBook the service supports,

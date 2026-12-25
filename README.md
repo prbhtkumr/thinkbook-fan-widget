@@ -116,7 +116,7 @@ The widget keeps samples for the configured graph duration. The default is 60 se
 
 The service creates `/run/thinkbook-fan` as group writable. Set `paths.state_group` in the service configuration if your desktop user is not in the `users` group. The widget always uses `/run/thinkbook-fan`, so keep the service's default `paths.state_dir`.
 
-The widget's curve settings support the three presets. Changing a curve in the widget writes all three power states from the widget's settings, so it replaces any custom curve selected with the CLI.
+The widget's curve settings support the three presets. Changing a curve for one power state merges with the daemon's current curve assignments, preserving custom curves set for other power states with the CLI.
 
 ## Notes
 
