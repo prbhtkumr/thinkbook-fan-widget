@@ -2,6 +2,8 @@
 
 ## 0.3.0 - 2026-12-25
 
+- Size the popup to keep manual levels and health warnings visible when
+  the Unpin button appears
 - Extract state decoding, health summaries, curve merging, and atomic writers
   into `contents/ui/logic.js` with Node.js unit tests in CI
 - Share `.curves.lock` via descriptor-based `O_NOFOLLOW` + `fchmod` + `flock`

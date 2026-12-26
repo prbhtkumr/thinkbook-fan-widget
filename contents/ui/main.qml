@@ -760,11 +760,11 @@ PlasmoidItem {
 
     fullRepresentation: Item {
         implicitWidth: Kirigami.Units.gridUnit * 20
-        implicitHeight: Kirigami.Units.gridUnit * 15
+        implicitHeight: Math.max(Kirigami.Units.gridUnit * 15, outer.implicitHeight + Kirigami.Units.largeSpacing * 2)
         Layout.preferredWidth: Kirigami.Units.gridUnit * 20
         Layout.minimumWidth: Kirigami.Units.gridUnit * 17
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 15
-        Layout.minimumHeight: Kirigami.Units.gridUnit * 12
+        Layout.preferredHeight: implicitHeight
+        Layout.minimumHeight: implicitHeight
 
         ColumnLayout {
             id: outer
@@ -775,6 +775,7 @@ PlasmoidItem {
 
             Item {
                 id: pager
+                implicitHeight: controlPage.implicitHeight
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: 0

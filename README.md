@@ -38,6 +38,8 @@ kpackagetool6 --type Plasma/Applet --install .
 ```
 
 Open the panel context menu, choose Add Widgets, and search for ThinkBook Fan.
+For an existing installation, use `kpackagetool6 --type Plasma/Applet --upgrade .`.
+Log out and back in if the panel still shows the previous version.
 
 ## Use
 
@@ -110,7 +112,7 @@ power-save=power-save
 
 Balanced is stored as `auto` in this file.
 
-The service uses the selected temperature input, takes the median of the last three samples for curve decisions, and moves the fan one level per poll. A single short spike does not move the fan. The raw and smoothed values are reported in the state and used by the graph.
+By default the service takes the median of the last three temperature samples and steps one level per poll within the configured limits. Pins, raised minimums and emergency overrides apply on the next poll. The graph uses the raw and smoothed values reported by the service.
 
 The widget keeps samples for the configured graph duration. The default is 60 seconds.
 
@@ -123,6 +125,16 @@ The widget's curve settings support the three presets. Changing a curve for one 
 - Fan RPM and actual EC level read-back are not exposed on this machine. The service and widget are write-only for fan control.
 - Stopping the service writes `level auto` back to the EC.
 - If the pin file cannot be written, the widget shows the error in the popup.
+
+## Popup regression check
+
+In an isolated Plasma session with a temporary state directory mounted at
+`/run/thinkbook-fan`, open the installed widget with
+`plasmawindowed io.github.prbhtkumr.thinkbookfan`. At the smallest allowed
+window size, use a fresh snapshot with `mode` set to `pin`, `pin` and `level`
+set to 5, and `watchdog_ok` set to false. Check that Unpin, the full row of
+manual levels and the watchdog warning are visible together. Switch to Graph
+and back and check that the tabs remain reachable.
 
 ## Uninstall
 
